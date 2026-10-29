@@ -74,19 +74,19 @@ N8N (Schedule) → /api/cron/dispatch (Next.js) → Webhook N8N → WhatsApp (UA
 ### Nó "VERIFICA HORÁRIO" (N8N — Code JavaScript)
 
 Controla se o disparo pode ocorrer no horário atual (America/Sao_Paulo).
-**Horários permitidos:** 9h, 10h, 13h, 14h, 15h, 16h, 17h  
+**Horários permitidos:** 8h às 17h (10 disparos por dia, de hora em hora)  
 **Dias proibidos:** Domingo (tratado no endpoint `/api/cron/dispatch`)
 
 ### Lotes
 
-- Cada lote comporta até **10 veículos** (`LOTE_CAPACITY = 10`).
+- Cada lote comporta até **6 veículos** (`LOTE_CAPACITY = 6`, definido em `lib/lote-queue.ts`).
 - A fila de disparo é ordenada por: `veículos ativos DESC → total de veículos DESC → data de criação ASC`.
 - Ao esvaziar todos os lotes, o sistema reinicia o ciclo (status `enviado` → `ativo`).
 - Lote "Vendidos" é excluído da fila e nunca dispara.
 
 ### Constante LOTE_CAPACITY
 
-Aparece em **3 arquivos** — sempre alterar os três juntos:
+Definida em `lib/lote-queue.ts` e importada por:
 - `app/actions/anuncio.ts` — controla alocação de novos veículos
 - `components/programacao.tsx` — exibe barra de progresso visual
 - `components/veiculos-list.tsx` — controla movimentação e exibição de lotes
@@ -125,6 +125,13 @@ Aparece em **3 arquivos** — sempre alterar os três juntos:
 ---
 
 ## Changelog
+
+### Frequência de anúncios (6 por hora, 08h–17h)
+- `LOTE_CAPACITY` de 10 para **6** (`lib/lote-queue.ts`).
+- Horários permitidos: **8h a 17h** (padrão em `dispatch_config`, `route.ts` e `dashboard-shell.tsx`). Sábado dispara; domingo continua bloqueado.
+- `/api/cron/dispatch`: o próximo disparo agora é agendado para o **início da próxima hora cheia** (antes era `agora + 60 min`, o que derivava). Após as 17h os disparos só voltam às 8h do dia seguinte.
+- `supabase/reorganizar_lotes_6.sql`: reorganiza os lotes existentes em grupos de 6.
+- N8N — nó "VERIFICA HORÁRIO" deve usar `horasPermitidas = [8, 9, ..., 17]`.
 
 ### 2026-06-11
 - Criado este README.md com documentação completa do projeto.

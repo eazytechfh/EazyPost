@@ -8,7 +8,7 @@ import { createSupabaseBrowserClient } from "@/lib/supabase";
 import { calcularStatusDisparo, ordenarLotesPorNumero, selecionarProximoLoteSequencial } from "@/lib/lote-queue";
 
 const TOTAL_SECONDS = 60 * 60;
-const HORAS_PERMITIDAS_PADRAO = [9, 10, 13, 14, 15, 16, 17];
+const HORAS_PERMITIDAS_PADRAO = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 
 const navItems = [
   { href: "/dashboard/anuncio", label: "Cadastrar Anuncio", icon: PlusCircle },

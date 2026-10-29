@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 const WEBHOOK_URL = "https://n8n.eazy.tec.br/webhook/4b4ea55a-7916-4592-b44c-875fc13d7064";
-const TOTAL_SECONDS = 60 * 60;
+const HORA_MS = 60 * 60 * 1000;
 const RETRY_DELAYS = [0, 3000, 7000, 15000];
 
 // Horário de checkpoint diário (Brasília) — decide reseta/complementa/prossegue.
@@ -86,7 +86,7 @@ export async function GET(request: NextRequest) {
   console.log("[dispatch] configRaw:", configRaw, "error:", configError);
 
   const horasPermitidas = (configRaw as { horas_permitidas: number[] } | null)?.horas_permitidas
-    ?? [9, 10, 13, 14, 15, 16, 17];
+    ?? [8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
   const ultimaVerificacaoData = (configRaw as { ultima_verificacao_data: string | null } | null)
     ?.ultima_verificacao_data ?? null;
 
@@ -202,7 +202,11 @@ export async function GET(request: NextRequest) {
   }
 
   // 3. Claim atômico: só prossegue quem atualizar o banco primeiro
-  const newNextIso = new Date(now + TOTAL_SECONDS * 1000).toISOString();
+  // Próximo disparo = início da próxima hora cheia (evita que o horário "derive"
+  // alguns segundos a cada hora). Brasília é UTC-3 fixo, então a hora cheia em UTC
+  // coincide com a hora cheia local. Após o último horário do dia, as horas fora da
+  // janela ficam bloqueadas por horas_permitidas e os disparos só voltam no dia seguinte.
+  const newNextIso = new Date((Math.floor(now / HORA_MS) + 1) * HORA_MS).toISOString();
   console.log("[dispatch] claiming — newNextIso:", newNextIso);
 
   if (currentIso) {

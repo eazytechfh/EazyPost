@@ -57,7 +57,7 @@ create table if not exists public.dispatch_config (
 -- Horários (0-23, horário de Brasília) em que o sistema tem permissão de disparar.
 -- Configurável pelo admin em /dashboard/admin.
 alter table public.dispatch_config
-  add column if not exists horas_permitidas integer[] not null default '{9,10,13,14,15,16,17}';
+  add column if not exists horas_permitidas integer[] not null default '{8,9,10,11,12,13,14,15,16,17}';
 
 -- Guarda a última data (horário de Brasília) em que a verificação diária das
 -- 19h (reseta/complementa/prossegue) já rodou, para não repetir no mesmo dia.
