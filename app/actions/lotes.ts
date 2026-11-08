@@ -3,7 +3,8 @@
 import { createSupabaseServerClient } from "@/lib/supabase-server";
 import {
   LOTE_CAPACITY,
-  NOME_LOTE_VENDIDOS,
+  FILTRO_LOTES_ESPECIAIS,
+  STATUS_EM_LOTE_DISPARO,
   ordenarLotesPorNumero,
   proximoNumeroLote,
   selecionarProximoLoteSequencial
@@ -54,7 +55,7 @@ export async function getProgramacaoAction(): Promise<{
   const supabase = createSupabaseServerClient();
 
   const [lotesResult, allVehiclesResult, activeVehiclesResult] = await Promise.all([
-    supabase.from("lotes").select("id, nome, lote_da_vez, created_at").neq("nome", NOME_LOTE_VENDIDOS),
+    supabase.from("lotes").select("id, nome, lote_da_vez, created_at").not("nome", "in", FILTRO_LOTES_ESPECIAIS),
     supabase.from("veiculos").select("lote_id").not("lote_id", "is", null),
     supabase
       .from("veiculos")
@@ -162,7 +163,7 @@ export async function compactarLotesAction(): Promise<{
   const { data: lotesRaw, error: lotesErr } = await supabase
     .from("lotes")
     .select("id, nome, created_at")
-    .neq("nome", NOME_LOTE_VENDIDOS);
+    .not("nome", "in", FILTRO_LOTES_ESPECIAIS);
 
   if (lotesErr) return { veiculosRealocados: 0, lotesRemovidos: 0, error: lotesErr.message };
 
@@ -178,7 +179,7 @@ export async function compactarLotesAction(): Promise<{
     .from("veiculos")
     .select("id, lote_id, posicao_lote")
     .in("lote_id", loteIds)
-    .neq("status", "vendido")
+    .in("status", STATUS_EM_LOTE_DISPARO)
     .order("posicao_lote", { ascending: true });
 
   if (veicErr) return { veiculosRealocados: 0, lotesRemovidos: 0, error: veicErr.message };
@@ -202,6 +203,7 @@ export async function compactarLotesAction(): Promise<{
 
   fila.forEach((veiculo, i) => {
     const loteDestino = lotesOrdenados[Math.floor(i / LOTE_CAPACITY)];
+    if (!loteDestino) return; // faltam lotes para tanta gente; nunca deve ocorrer (a alocação cria lotes)
     const novaPosicao = (i % LOTE_CAPACITY) + 1;
 
     if (veiculo.lote_id !== loteDestino.id || veiculo.posicao_lote !== novaPosicao) {
@@ -223,7 +225,13 @@ export async function compactarLotesAction(): Promise<{
 
   let lotesRemovidos = 0;
   if (lotesVaziosNoFim.length > 0) {
-    const idsParaRemover = lotesVaziosNoFim.map((l) => l.id);
+    // Segurança: nunca apaga um lote que ainda tenha algum veículo (qualquer status)
+    const { data: aindaOcupados } = await supabase
+      .from("veiculos")
+      .select("lote_id")
+      .in("lote_id", lotesVaziosNoFim.map((l) => l.id));
+    const ocupados = new Set(((aindaOcupados ?? []) as { lote_id: string }[]).map((v) => v.lote_id));
+    const idsParaRemover = lotesVaziosNoFim.map((l) => l.id).filter((id) => !ocupados.has(id));
     const { error: delErr } = await supabase.from("lotes").delete().in("id", idsParaRemover);
     if (!delErr) lotesRemovidos = idsParaRemover.length;
   }
@@ -352,7 +360,7 @@ export async function rebalancearLotesAction(): Promise<{
   const { data: lotesRaw, error: lotesErr } = await supabase
     .from("lotes")
     .select("id, nome")
-    .neq("nome", "Vendidos")
+    .not("nome", "in", FILTRO_LOTES_ESPECIAIS)
     .order("created_at", { ascending: true });
 
   if (lotesErr) return { lotesAfetados: 0, veiculosMigrados: 0, novosLotesCriados: 0, error: lotesErr.message };
@@ -365,7 +373,7 @@ export async function rebalancearLotesAction(): Promise<{
     .from("veiculos")
     .select("id, lote_id, posicao_lote")
     .not("lote_id", "is", null)
-    .neq("status", "vendido")
+    .in("status", STATUS_EM_LOTE_DISPARO)
     .in("lote_id", lotes.map((l) => l.id))
     .order("posicao_lote", { ascending: true });
 
@@ -454,7 +462,7 @@ export async function rebalancearLotesAction(): Promise<{
       .from("veiculos")
       .select("id")
       .eq("lote_id", loteId)
-      .neq("status", "vendido")
+      .in("status", STATUS_EM_LOTE_DISPARO)
       .order("posicao_lote", { ascending: true });
 
     if (!restantes) continue;
@@ -506,7 +514,7 @@ export async function moverParaProximoLoteAction(
   const { data: lotesRaw, error: lotesErr } = await supabase
     .from("lotes")
     .select("id, nome, created_at")
-    .neq("nome", NOME_LOTE_VENDIDOS);
+    .not("nome", "in", FILTRO_LOTES_ESPECIAIS);
 
   if (lotesErr) return { error: lotesErr.message };
 
@@ -528,7 +536,7 @@ export async function moverParaProximoLoteAction(
     .from("veiculos")
     .select("id", { count: "exact", head: true })
     .eq("lote_id", loteDestino.id)
-    .neq("status", "vendido");
+    .in("status", STATUS_EM_LOTE_DISPARO);
 
   if ((countDestino ?? 0) >= LOTE_CAPACITY) {
     return { error: `O lote "${loteDestino.nome}" está cheio (${LOTE_CAPACITY} veículos).` };
@@ -551,7 +559,7 @@ export async function moverParaProximoLoteAction(
       .from("veiculos")
       .select("id")
       .eq("lote_id", veiculo.lote_id)
-      .neq("status", "vendido")
+      .in("status", STATUS_EM_LOTE_DISPARO)
       .order("posicao_lote", { ascending: true });
 
     await Promise.all(
@@ -589,7 +597,7 @@ export async function renumerarLotesAction(): Promise<{
   const { data: lotesRaw, error: lotesErr } = await supabase
     .from("lotes")
     .select("id, nome, created_at")
-    .neq("nome", NOME_LOTE_VENDIDOS)
+    .not("nome", "in", FILTRO_LOTES_ESPECIAIS)
     .order("created_at", { ascending: true });
 
   if (lotesErr) return { lotesRenomeados: 0, error: lotesErr.message };

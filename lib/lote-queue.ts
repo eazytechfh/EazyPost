@@ -5,6 +5,36 @@
 // ---------------------------------------------------------------------------
 
 export const NOME_LOTE_VENDIDOS = "Vendidos";
+export const NOME_LOTE_PENDENTES = "Pendentes";
+export const NOME_LOTE_INATIVOS = "Inativos";
+export const NOME_LOTE_DEVOLVIDOS = "Devolvidos";
+
+// Lotes "de guarda": nunca entram na fila de disparo. Os lotes de disparo
+// (Lote 1, 2, 3...) só contêm veículos com status "ativo" ou "enviado".
+export const LOTES_ESPECIAIS = [
+  NOME_LOTE_VENDIDOS,
+  NOME_LOTE_PENDENTES,
+  NOME_LOTE_INATIVOS,
+  NOME_LOTE_DEVOLVIDOS
+];
+
+// Status -> lote de guarda onde o veículo deve ficar.
+export const LOTE_ESPECIAL_POR_STATUS: Record<string, string> = {
+  vendido: NOME_LOTE_VENDIDOS,
+  pendente: NOME_LOTE_PENDENTES,
+  inativo: NOME_LOTE_INATIVOS,
+  devolvido: NOME_LOTE_DEVOLVIDOS
+};
+
+export function ehLoteEspecial(nome: string): boolean {
+  return LOTES_ESPECIAIS.includes(nome);
+}
+
+// Valor para usar em `.not("nome", "in", FILTRO_LOTES_ESPECIAIS)` no Supabase.
+export const FILTRO_LOTES_ESPECIAIS = `(${LOTES_ESPECIAIS.join(",")})`;
+
+// Status que ficam dentro dos lotes de disparo.
+export const STATUS_EM_LOTE_DISPARO = ["ativo", "enviado"];
 
 // Capacidade máxima de veículos ativos por lote (compartilhada por todas as
 // rotinas de alocação/compactação — evite duplicar esse número).
@@ -171,7 +201,7 @@ export function calcularStatusDisparo(horasPermitidas: number[], agora: Date): S
 // nunca soma contagens — evita os saltos causados por COUNT(*) inconsistente).
 export function proximoNumeroLote(nomesExistentes: string[]): number {
   const numeros = nomesExistentes
-    .filter((n) => n !== NOME_LOTE_VENDIDOS)
+    .filter((n) => !ehLoteEspecial(n))
     .map(extrairNumeroLote)
     .filter((n) => Number.isFinite(n));
 

@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { BarChart3, CalendarClock, Car, ClipboardList, Layers, ListChecks, LogOut, MessageCircle, PlusCircle, Smartphone, Timer, Users } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase";
-import { calcularStatusDisparo, ordenarLotesPorNumero, selecionarProximoLoteSequencial } from "@/lib/lote-queue";
+import { FILTRO_LOTES_ESPECIAIS, calcularStatusDisparo, ordenarLotesPorNumero, selecionarProximoLoteSequencial } from "@/lib/lote-queue";
 
 const TOTAL_SECONDS = 60 * 60;
 const HORAS_PERMITIDAS_PADRAO = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
@@ -193,7 +193,7 @@ export function DashboardShell({
       // do lote (1, 2, 3, ...), avançando a partir do lote_da_vez.
       const [veiculosResult, lotesResult] = await Promise.all([
         supabase.from("veiculos").select("lote_id").eq("status", "ativo").not("lote_id", "is", null),
-        supabase.from("lotes").select("id, nome, lote_da_vez, created_at").neq("nome", "Vendidos")
+        supabase.from("lotes").select("id, nome, lote_da_vez, created_at").not("nome", "in", FILTRO_LOTES_ESPECIAIS)
       ]);
 
       const lotes = (lotesResult.data ?? []) as { id: string; nome: string; lote_da_vez: boolean; created_at: string }[];

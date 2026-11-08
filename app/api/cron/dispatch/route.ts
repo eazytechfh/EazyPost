@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseServiceClient } from "@/lib/supabase-server";
 import {
-  NOME_LOTE_VENDIDOS,
+  FILTRO_LOTES_ESPECIAIS,
   calcularVerificacaoDiaria,
   ordenarLotesPorNumero,
   selecionarProximoLoteSequencial
@@ -112,7 +112,7 @@ export async function GET(request: NextRequest) {
     }
 
     const [lotesResult, veiculosResult] = await Promise.all([
-      supabase.from("lotes").select("id, nome, lote_da_vez, created_at").neq("nome", NOME_LOTE_VENDIDOS),
+      supabase.from("lotes").select("id, nome, lote_da_vez, created_at").not("nome", "in", FILTRO_LOTES_ESPECIAIS),
       supabase.from("veiculos").select("lote_id, status").not("lote_id", "is", null).in("status", ["ativo", "enviado"])
     ]);
 
@@ -235,7 +235,7 @@ export async function GET(request: NextRequest) {
   // 4. Busca a fila de lotes na sequência numérica (Lote 1, 2, 3, ...) e
   // avança em ordem circular a partir do último lote disparado (lote_da_vez).
   const [lotesResult, ativosResult] = await Promise.all([
-    supabase.from("lotes").select("id, nome, lote_da_vez, created_at").neq("nome", NOME_LOTE_VENDIDOS),
+    supabase.from("lotes").select("id, nome, lote_da_vez, created_at").not("nome", "in", FILTRO_LOTES_ESPECIAIS),
     supabase.from("veiculos").select("lote_id").eq("status", "ativo").not("lote_id", "is", null)
   ]);
 

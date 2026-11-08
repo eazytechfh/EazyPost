@@ -1,7 +1,16 @@
 "use server";
 
 import { createSupabaseServerClient } from "@/lib/supabase-server";
-import { LOTE_CAPACITY, NOME_LOTE_VENDIDOS, proximoNumeroLote } from "@/lib/lote-queue";
+import {
+  FILTRO_LOTES_ESPECIAIS,
+  LOTE_CAPACITY,
+  LOTE_ESPECIAL_POR_STATUS,
+  NOME_LOTE_VENDIDOS,
+  STATUS_EM_LOTE_DISPARO,
+  ehLoteEspecial,
+  ordenarLotesPorNumero,
+  proximoNumeroLote
+} from "@/lib/lote-queue";
 import { buildAutomaticGroupLinks } from "@/lib/anuncio-groups";
 import { compactarLotesAction } from "@/app/actions/lotes";
 
@@ -89,17 +98,69 @@ export async function criarAnuncioAction(
     }
   }
 
-  // 2. Busca todos os lotes
+  // 2. Anúncio novo nasce "pendente": fica no lote de guarda "Pendentes" e só
+  // entra num lote de disparo quando for programado (status "ativo").
+  const lotePendentes = await obterLoteEspecial(supabase, user.id, LOTE_ESPECIAL_POR_STATUS.pendente);
+  if ("error" in lotePendentes) {
+    return { data: { id: vehicleId, lote_nome: "?", grupos_salvos: grupoInserts.length } };
+  }
+
+  await supabase
+    .from("veiculos")
+    .update({ lote_id: lotePendentes.id, posicao_lote: 0 })
+    .eq("id", vehicleId);
+
+  return {
+    data: {
+      id: vehicleId,
+      lote_nome: LOTE_ESPECIAL_POR_STATUS.pendente,
+      grupos_salvos: grupoInserts.length
+    }
+  };
+}
+
+type SupabaseServer = ReturnType<typeof createSupabaseServerClient>;
+
+// Encontra (ou cria) um lote de guarda: Vendidos, Pendentes, Inativos ou Devolvidos.
+async function obterLoteEspecial(
+  supabase: SupabaseServer,
+  userId: string,
+  nome: string
+): Promise<{ id: string } | { error: string }> {
+  const { data: existente } = await supabase.from("lotes").select("id").eq("nome", nome).limit(1).maybeSingle();
+  if (existente) return { id: (existente as { id: string }).id };
+
+  const { data: novo, error } = await supabase
+    .from("lotes")
+    .insert({ user_id: userId, nome, lote_da_vez: false })
+    .select("id")
+    .single();
+  if (error || !novo) return { error: error?.message ?? `Erro ao criar o lote ${nome}.` };
+  return { id: (novo as { id: string }).id };
+}
+
+// Coloca o veículo no primeiro lote de disparo (Lote 1, 2, ...) com vaga, criando
+// um novo lote se todos estiverem cheios. PRIORIDADE entra antes dos ALEATORIO.
+async function alocarEmLoteDisparo(
+  supabase: SupabaseServer,
+  userId: string,
+  vehicleId: string,
+  tipo: string
+): Promise<{ lote_nome: string } | { error: string }> {
   const { data: lotes } = await supabase
     .from("lotes")
-    .select("id, nome, lote_da_vez")
-    .order("created_at", { ascending: true });
+    .select("id, nome, lote_da_vez, created_at")
+    .not("nome", "in", FILTRO_LOTES_ESPECIAIS);
 
-  // 3. Conta veículos por lote (excluindo o recém-criado)
+  const lotesList = ordenarLotesPorNumero(
+    (lotes ?? []) as { id: string; nome: string; lote_da_vez: boolean; created_at: string }[]
+  );
+
   const { data: veiculosComLote } = await supabase
     .from("veiculos")
     .select("lote_id")
-    .not("lote_id", "is", null)
+    .in("lote_id", lotesList.map((l) => l.id).length ? lotesList.map((l) => l.id) : ["00000000-0000-0000-0000-000000000000"])
+    .in("status", STATUS_EM_LOTE_DISPARO)
     .neq("id", vehicleId);
 
   const countMap = new Map<string, number>();
@@ -108,73 +169,112 @@ export async function criarAnuncioAction(
     if (lid) countMap.set(lid, (countMap.get(lid) ?? 0) + 1);
   }
 
-  // 4. Encontra o primeiro lote com espaço disponível
-  const lotesList = (lotes ?? []) as { id: string; nome: string; lote_da_vez: boolean }[];
   let targetLote = lotesList.find((l) => (countMap.get(l.id) ?? 0) < LOTE_CAPACITY);
 
-  // 5. Se não houver lote com espaço, cria um novo automaticamente
   if (!targetLote) {
     const nomeLote = `Lote ${proximoNumeroLote(lotesList.map((l) => l.nome))}`;
-    // Primeiro lote é automaticamente marcado como "da vez"
-    const ehPrimeiro = lotesList.filter((l) => l.nome !== NOME_LOTE_VENDIDOS).length === 0;
-
     const { data: novoLote, error: loteErr } = await supabase
       .from("lotes")
-      .insert({
-        user_id: user.id,
-        nome: nomeLote,
-        lote_da_vez: ehPrimeiro
-      })
-      .select("id, nome, lote_da_vez")
+      .insert({ user_id: userId, nome: nomeLote, lote_da_vez: lotesList.length === 0 })
+      .select("id, nome, lote_da_vez, created_at")
       .single();
 
-    if (loteErr || !novoLote) {
-      return { data: { id: vehicleId, lote_nome: "?", grupos_salvos: grupoInserts.length } };
-    }
-
-    targetLote = novoLote as { id: string; nome: string; lote_da_vez: boolean };
+    if (loteErr || !novoLote) return { error: loteErr?.message ?? "Erro ao criar lote de disparo." };
+    targetLote = novoLote as typeof lotesList[number];
   }
 
-  // 6. Busca veículos já no lote para calcular posição de inserção
   const { data: loteVehicles } = await supabase
     .from("veiculos")
     .select("id, tipo, posicao_lote")
     .eq("lote_id", targetLote.id)
+    .in("status", STATUS_EM_LOTE_DISPARO)
     .order("posicao_lote", { ascending: true });
 
   const sorted = (loteVehicles ?? []) as { id: string; tipo: string; posicao_lote: number }[];
 
-  // PRIORIDADE entra antes dos ALEATORIO; ALEATORIO vai para o final
   let insertIndex: number;
-  if (payload.tipo === "prioridade") {
+  if (tipo === "prioridade") {
     const firstAleatorio = sorted.findIndex((v) => v.tipo !== "prioridade");
     insertIndex = firstAleatorio === -1 ? sorted.length : firstAleatorio;
   } else {
     insertIndex = sorted.length;
   }
 
-  // 7. Abre espaço: incrementa posicao_lote dos que vêm depois
-  const toShift = sorted.slice(insertIndex);
-  for (const v of toShift) {
-    await supabase
-      .from("veiculos")
-      .update({ posicao_lote: v.posicao_lote + 1 })
-      .eq("id", v.id);
+  for (const v of sorted.slice(insertIndex)) {
+    await supabase.from("veiculos").update({ posicao_lote: v.posicao_lote + 1 }).eq("id", v.id);
   }
 
-  // 8. Atribui o veículo ao lote com a posição correta
-  await supabase
+  const { error: assignErr } = await supabase
     .from("veiculos")
-    .update({ lote_id: targetLote.id, posicao_lote: insertIndex })
+    .update({ lote_id: targetLote.id, posicao_lote: insertIndex + 1 })
     .eq("id", vehicleId);
+  if (assignErr) return { error: assignErr.message };
 
-  return {
-    data: {
-      id: vehicleId,
-      lote_nome: targetLote.nome,
-      grupos_salvos: grupoInserts.length
+  return { lote_nome: targetLote.nome };
+}
+
+// ---------------------------------------------------------------------------
+// Troca o status de um ou mais veículos e move cada um para o lote certo:
+// - vendido/pendente/inativo/devolvido -> lote de guarda correspondente
+// - ativo/enviado -> lote de disparo (se ainda não estiver em um)
+// Depois compacta os lotes de disparo para não deixar vagas no meio da fila.
+// ---------------------------------------------------------------------------
+export async function alterarStatusVeiculosAction(
+  ids: string[],
+  status: string
+): Promise<{ error?: string }> {
+  if (ids.length === 0) return {};
+
+  const supabase = createSupabaseServerClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { error: "Nao autenticado." };
+
+  const agora = new Date().toISOString();
+  const nomeEspecial = LOTE_ESPECIAL_POR_STATUS[status];
+
+  if (nomeEspecial) {
+    const lote = await obterLoteEspecial(supabase, user.id, nomeEspecial);
+    if ("error" in lote) return { error: lote.error };
+
+    const { error } = await supabase
+      .from("veiculos")
+      .update({ status, lote_id: lote.id, posicao_lote: 0, updated_at: agora })
+      .in("id", ids);
+    if (error) return { error: error.message };
+  } else if (STATUS_EM_LOTE_DISPARO.includes(status)) {
+    const { data: veiculosRaw, error: getErr } = await supabase
+      .from("veiculos")
+      .select("id, lote_id, tipo")
+      .in("id", ids);
+    if (getErr) return { error: getErr.message };
+    const veiculos = (veiculosRaw ?? []) as { id: string; lote_id: string | null; tipo: string }[];
+
+    const loteIds = Array.from(new Set(veiculos.map((v) => v.lote_id).filter((l): l is string => Boolean(l))));
+    const { data: lotesAtuais } = loteIds.length
+      ? await supabase.from("lotes").select("id, nome").in("id", loteIds)
+      : { data: [] };
+    const nomePorId = new Map(((lotesAtuais ?? []) as { id: string; nome: string }[]).map((l) => [l.id, l.nome]));
+
+    for (const v of veiculos) {
+      const nomeAtual = v.lote_id ? nomePorId.get(v.lote_id) : undefined;
+      const jaEmLoteDisparo = Boolean(nomeAtual) && !ehLoteEspecial(nomeAtual as string);
+
+      if (!jaEmLoteDisparo) {
+        const alocado = await alocarEmLoteDisparo(supabase, user.id, v.id, v.tipo);
+        if ("error" in alocado) return { error: alocado.error };
+      }
+
+      const { error } = await supabase.from("veiculos").update({ status, updated_at: agora }).eq("id", v.id);
+      if (error) return { error: error.message };
     }
-  };
+  } else {
+    return { error: `Status invalido: ${status}` };
+  }
+
+  const { error: compactErr } = await compactarLotesAction();
+  if (compactErr) return { error: compactErr };
+
+  return {};
 }
 
 // ---------------------------------------------------------------------------

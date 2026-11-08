@@ -126,6 +126,15 @@ Definida em `lib/lote-queue.ts` e importada por:
 
 ## Changelog
 
+### Lotes de guarda (Pendentes, Inativos, Devolvidos)
+- Além do "Vendidos", existem os lotes de guarda **Pendentes, Inativos e Devolvidos** (`lib/lote-queue.ts`: `LOTES_ESPECIAIS`, `ehLoteEspecial`, `FILTRO_LOTES_ESPECIAIS`). Eles nunca entram na fila de disparo nem são renumerados.
+- Lotes de disparo (Lote 1, 2, ...) só contêm veículos **ativo** ou **enviado**, 6 por lote.
+- `alterarStatusVeiculosAction` (`app/actions/anuncio.ts`) é o ponto único para mudar status: move o veículo para o lote de guarda do status, ou para um lote de disparo (ativo/enviado), e compacta a fila. Usada por status individual, status em massa e "Programar".
+- Anúncio novo nasce `pendente` e vai para o lote "Pendentes"; ao programar (status ativo) entra num lote de disparo.
+- Mover manualmente para um lote de disparo só é permitido para veículos ativo/enviado.
+- `supabase/lotes_especiais.sql`: migra os dados existentes (cria os lotes, move por status e reempacota em 6).
+- Cuidado futuro: qualquer lógica nova que liste lotes deve excluir `LOTES_ESPECIAIS`, senão `renumerarLotesAction` pode renomear um lote de guarda.
+
 ### Frequência de anúncios (6 por hora, 08h–17h)
 - `LOTE_CAPACITY` de 10 para **6** (`lib/lote-queue.ts`).
 - Horários permitidos: **8h a 17h** (padrão em `dispatch_config`, `route.ts` e `dashboard-shell.tsx`). Sábado dispara; domingo continua bloqueado.

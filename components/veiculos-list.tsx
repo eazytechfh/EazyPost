@@ -8,8 +8,8 @@ import {
 } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase";
 import { registrarLogComCliente } from "@/lib/audit-log";
-import { LOTE_CAPACITY, ordenarLotesPorNumero, selecionarProximoLoteSequencial } from "@/lib/lote-queue";
-import { venderVeiculoAction } from "@/app/actions/anuncio";
+import { LOTE_CAPACITY, ehLoteEspecial, ordenarLotesPorNumero, selecionarProximoLoteSequencial } from "@/lib/lote-queue";
+import { alterarStatusVeiculosAction, venderVeiculoAction } from "@/app/actions/anuncio";
 import { cleanCurrencyInput, formatCurrency, parseCurrencyInput } from "@/lib/format";
 import type { AnuncioGrupo, IdDosGrupos, Lote, Veiculo } from "@/types/database";
 import { buildAnuncioTemplate, parseAnuncioTexto } from "@/lib/anuncio-template";
@@ -17,7 +17,6 @@ import { RichTextEditor } from "./rich-text-editor";
 import { SectionHeader } from "./section-header";
 
 const PAGE_SIZE = 12;
-const NOME_LOTE_VENDIDOS = "Vendidos";
 
 type EditState = Pick<Veiculo, "nome_anuncio" | "quilometragem" | "motor" | "cor" | "texto_anuncio" | "fipe" | "placa" | "tipo" | "local"> & {
   valor: string;
@@ -256,7 +255,7 @@ export function VeiculosList() {
   // Próximo lote real da fila circular (mesmo cálculo usado pelo cron),
   // usado só para exibição — não confundir com o campo cru "lote_da_vez".
   const proximoLoteId = useMemo(() => {
-    const ordenados = ordenarLotesPorNumero(lotes.filter((l) => l.nome !== NOME_LOTE_VENDIDOS));
+    const ordenados = ordenarLotesPorNumero(lotes.filter((l) => !ehLoteEspecial(l.nome)));
     const ativosMap = new Map(Object.entries(activeCountByLote));
     return selecionarProximoLoteSequencial(ordenados, ativosMap)?.id ?? null;
   }, [lotes, activeCountByLote]);
@@ -329,13 +328,11 @@ export function VeiculosList() {
     setBulkProcessing(true);
     const ids = Array.from(selectedIds);
 
-    const { error } = await supabase
-      .from("veiculos")
-      .update({ status, updated_at: new Date().toISOString() })
-      .in("id", ids);
+    // Move cada veículo para o lote certo (guarda ou disparo) conforme o novo status
+    const { error } = await alterarStatusVeiculosAction(ids, status);
 
     if (error) {
-      setMessage(error.message);
+      setMessage(error);
     } else {
       await registrarLogComCliente(
         supabase,
@@ -568,12 +565,9 @@ export function VeiculosList() {
 
     // Demais status: atualização simples
     setVeiculos((curr) => curr.map((v) => (v.id === id ? { ...v, status } : v)));
-    const { error } = await supabase
-      .from("veiculos")
-      .update({ status, updated_at: new Date().toISOString() })
-      .eq("id", id);
+    const { error } = await alterarStatusVeiculosAction([id], status);
 
-    if (error) { setMessage(error.message); await loadData(); return; }
+    if (error) { setMessage(error); await loadData(); return; }
 
     const veiculoAtualizado = veiculos.find((v) => v.id === id);
     await registrarLogComCliente(
@@ -603,7 +597,7 @@ export function VeiculosList() {
   // como próximo disparo precisa gravar o flag no PREDECESSOR de X na
   // sequência numérica, para que o cálculo de "próximo" resolva para X.
   async function selecionarLoteDaVez(loteId: string) {
-    const ordenados = ordenarLotesPorNumero(lotes.filter((l) => l.nome !== NOME_LOTE_VENDIDOS));
+    const ordenados = ordenarLotesPorNumero(lotes.filter((l) => !ehLoteEspecial(l.nome)));
     const idx = ordenados.findIndex((l) => l.id === loteId);
     if (idx === -1) return;
     const predecessorId = ordenados[(idx - 1 + ordenados.length) % ordenados.length].id;
@@ -668,6 +662,11 @@ export function VeiculosList() {
           });
         }
       } else {
+        if (!["ativo", "enviado"].includes(veiculo.status)) {
+          setMessage("Só veículos Ativos ou Enviados podem ficar em lotes de disparo. Programe o anúncio (status Ativo) primeiro.");
+          setMovingToLote(false);
+          return;
+        }
         let inTarget = (await fetchLoteVehicles(targetLoteId))
           .filter((v) => v.lote_id === targetLoteId && v.id !== veiculo.id)
           .sort((a, b) => (a.posicao_lote ?? 0) - (b.posicao_lote ?? 0));
@@ -677,7 +676,7 @@ export function VeiculosList() {
           inTarget = inTarget.slice(0, -1);
 
           const nextLote = lotes.find(
-            (l) => l.id !== targetLoteId && (vehicleCountByLote[l.id] ?? 0) < LOTE_CAPACITY
+            (l) => !ehLoteEspecial(l.nome) && l.id !== targetLoteId && (vehicleCountByLote[l.id] ?? 0) < LOTE_CAPACITY
           );
 
           if (!nextLote) {
@@ -801,12 +800,12 @@ export function VeiculosList() {
 
     const now = new Date().toISOString();
     const [{ error: vehicleError }, { error: linksError }] = await Promise.all([
-      supabase.from("veiculos").update({ status: "ativo", updated_at: now }).eq("id", veiculo.id),
+      alterarStatusVeiculosAction([veiculo.id], "ativo"),
       supabase.from("anuncio_grupos").update({ programado: true, programado_em: now }).eq("veiculo_id", veiculo.id)
     ]);
 
     if (vehicleError || linksError) {
-      setMessage(vehicleError?.message ?? linksError?.message ?? "Nao foi possivel programar o anuncio.");
+      setMessage(vehicleError ?? linksError?.message ?? "Nao foi possivel programar o anuncio.");
       return;
     }
 
@@ -916,7 +915,7 @@ export function VeiculosList() {
           {lotes.map((lote) => {
             const count = vehicleCountByLote[lote.id] ?? 0;
             const isActive = loteFilter === lote.id;
-            const isVendidos = lote.nome === NOME_LOTE_VENDIDOS;
+            const isVendidos = ehLoteEspecial(lote.nome);
             const isFull = !isVendidos && count >= LOTE_CAPACITY;
             const isDaVez = lote.id === proximoLoteId;
             return (
@@ -1353,7 +1352,7 @@ function BulkMoverLoteModal({
   onMove: (loteId: string) => void;
   onClose: () => void;
 }) {
-  const lotesDisponiveis = lotes.filter((l) => l.nome !== NOME_LOTE_VENDIDOS);
+  const lotesDisponiveis = lotes.filter((l) => !ehLoteEspecial(l.nome));
   const [selected, setSelected] = useState<string>(lotesDisponiveis[0]?.id ?? "");
 
   return (
@@ -1440,7 +1439,7 @@ function MoverLoteModal({
   onMove: (targetLoteId: string | null) => void;
   onClose: () => void;
 }) {
-  const lotesDisponiveis = lotes.filter((l) => l.nome !== NOME_LOTE_VENDIDOS);
+  const lotesDisponiveis = lotes.filter((l) => !ehLoteEspecial(l.nome));
   const [selected, setSelected] = useState<string>(veiculo.lote_id ?? lotesDisponiveis[0]?.id ?? "");
 
   const currentLoteId = veiculo.lote_id;
