@@ -4,10 +4,24 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Loader2, Pencil, Search, SendHorizonal } from "lucide-react";
 import { createSupabaseBrowserClient } from "@/lib/supabase";
 import { moverParaProximoLoteAction } from "@/app/actions/lotes";
+import {
+  NOME_LOTE_VENDIDOS,
+  STATUS_EM_LOTE_DISPARO,
+  ehLoteEspecial,
+  ordenarLotesPorNumero
+} from "@/lib/lote-queue";
 import type { Lote, Veiculo } from "@/types/database";
 import { SectionHeader } from "./section-header";
 
 type VeiculoComLote = Veiculo & { lote_nome: string | null };
+
+// Opção do filtro que mostra todos os lotes de disparo de uma vez
+const FILTRO_LOTES_ATIVOS = "ativos";
+
+// Veículo que está num lote de disparo (Lote 1, 2, ...) com status ativo ou enviado
+function estaEmLoteAtivo(v: VeiculoComLote): boolean {
+  return Boolean(v.lote_nome) && !ehLoteEspecial(v.lote_nome as string) && STATUS_EM_LOTE_DISPARO.includes(v.status);
+}
 
 export function Relatorios() {
   const supabase = useMemo(() => createSupabaseBrowserClient(), []);
@@ -67,7 +81,11 @@ export function Relatorios() {
     return veiculos.filter((v) => {
       if (searchNome && !v.nome_anuncio.toLowerCase().includes(searchNome.toLowerCase())) return false;
       if (searchPlaca && !v.placa.toLowerCase().includes(searchPlaca.toLowerCase())) return false;
-      if (filtroLoteId && v.lote_id !== filtroLoteId) return false;
+      if (filtroLoteId === FILTRO_LOTES_ATIVOS) {
+        if (!estaEmLoteAtivo(v)) return false;
+      } else if (filtroLoteId && v.lote_id !== filtroLoteId) {
+        return false;
+      }
 
       if (de || ate) {
         if (!v.ultimo_envio_em) return false;
@@ -79,6 +97,13 @@ export function Relatorios() {
       return true;
     });
   }, [veiculos, searchNome, searchPlaca, filtroLoteId, dataDe, dataAte]);
+
+  const lotesDisparo = useMemo(() => ordenarLotesPorNumero(lotes.filter((l) => !ehLoteEspecial(l.nome))), [lotes]);
+  // "Vendidos" fica de fora: o relatório não carrega veículos vendidos
+  const lotesGuarda = useMemo(
+    () => lotes.filter((l) => ehLoteEspecial(l.nome) && l.nome !== NOME_LOTE_VENDIDOS),
+    [lotes]
+  );
 
   async function handleMoverProximoLote(veiculo: VeiculoComLote) {
     setMovingId(veiculo.id);
@@ -148,9 +173,19 @@ export function Relatorios() {
 
         <select className="app-input" value={filtroLoteId} onChange={(e) => setFiltroLoteId(e.target.value)}>
           <option value="">Todos os lotes</option>
-          {lotes.map((lote) => (
-            <option key={lote.id} value={lote.id}>{lote.nome}</option>
-          ))}
+          <option value={FILTRO_LOTES_ATIVOS}>Somente lotes ativos</option>
+          <optgroup label="Lotes de disparo">
+            {lotesDisparo.map((lote) => (
+              <option key={lote.id} value={lote.id}>{lote.nome}</option>
+            ))}
+          </optgroup>
+          {lotesGuarda.length > 0 ? (
+            <optgroup label="Outros lotes">
+              {lotesGuarda.map((lote) => (
+                <option key={lote.id} value={lote.id}>{lote.nome}</option>
+              ))}
+            </optgroup>
+          ) : null}
         </select>
 
         <div>
@@ -233,9 +268,15 @@ export function Relatorios() {
                       <div className="flex justify-end">
                         <button
                           className="app-button-secondary flex items-center gap-1.5 px-3 py-1.5 text-xs"
-                          disabled={movingId === veiculo.id || lotes.length < 2}
+                          disabled={movingId === veiculo.id || lotesDisparo.length < 2 || !estaEmLoteAtivo(veiculo)}
                           onClick={() => void handleMoverProximoLote(veiculo)}
-                          title={lotes.length < 2 ? "É necessário mais de um lote para mover" : "Mover para o próximo lote"}
+                          title={
+                            !estaEmLoteAtivo(veiculo)
+                              ? "Só veículos ativos ou enviados podem ser movidos entre lotes de disparo"
+                              : lotesDisparo.length < 2
+                                ? "É necessário mais de um lote para mover"
+                                : "Mover para o próximo lote"
+                          }
                         >
                           {movingId === veiculo.id ? (
                             <Loader2 size={14} className="animate-spin" />
