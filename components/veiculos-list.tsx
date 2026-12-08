@@ -671,7 +671,21 @@ export function VeiculosList() {
           .filter((v) => v.lote_id === targetLoteId && v.id !== veiculo.id)
           .sort((a, b) => (a.posicao_lote ?? 0) - (b.posicao_lote ?? 0));
 
-        if (inTarget.length >= LOTE_CAPACITY) {
+        // Origem é um lote de disparo diferente do destino? Então, com o destino cheio,
+        // o veículo troca de lugar com o último do destino (que vai para o lote de origem).
+        const origemId = veiculo.lote_id;
+        const origemEhDisparo = Boolean(
+          origemId && origemId !== targetLoteId && lotes.some((l) => l.id === origemId && !ehLoteEspecial(l.nome))
+        );
+        let trocou = false;
+
+        if (inTarget.length >= LOTE_CAPACITY && origemEhDisparo) {
+          const bumped = inTarget[inTarget.length - 1];
+          inTarget = inTarget.slice(0, -1);
+          // O que saiu do destino ocupa a posição que o veículo deixou na origem
+          updates.push({ id: bumped.id, lote_id: origemId, posicao_lote: veiculo.posicao_lote });
+          trocou = true;
+        } else if (inTarget.length >= LOTE_CAPACITY) {
           const bumped = inTarget[inTarget.length - 1];
           inTarget = inTarget.slice(0, -1);
 
@@ -701,7 +715,7 @@ export function VeiculosList() {
           updates.push({ id: v.id, lote_id: targetLoteId, posicao_lote: idx + 1 });
         });
 
-        if (veiculo.lote_id && veiculo.lote_id !== targetLoteId) {
+        if (veiculo.lote_id && veiculo.lote_id !== targetLoteId && !trocou) {
           const oldLoteVehicles = (await fetchLoteVehicles(veiculo.lote_id))
             .filter((v) => v.lote_id === veiculo.lote_id && v.id !== veiculo.id)
             .sort((a, b) => (a.posicao_lote ?? 0) - (b.posicao_lote ?? 0));
@@ -1450,10 +1464,14 @@ function MoverLoteModal({
     const count = vehicleCountByLote[targetLoteId] ?? 0;
     if (count < LOTE_CAPACITY) return null;
 
+    // Destino cheio e o veículo vem de outro lote de disparo: os dois trocam de lugar
+    const origem = lotesDisponiveis.find((l) => l.id === currentLoteId && l.id !== targetLoteId);
+    if (origem) return { bumped: true, nextLote: origem, troca: true };
+
     const next = lotesDisponiveis.find((l) => l.id !== targetLoteId && (vehicleCountByLote[l.id] ?? 0) < LOTE_CAPACITY);
-    if (!next) return { bumped: true, nextLote: null as Lote | null };
-    return { bumped: true, nextLote: next };
-  }, [targetLoteId, vehicleCountByLote, lotesDisponiveis]);
+    if (!next) return { bumped: true, nextLote: null as Lote | null, troca: false };
+    return { bumped: true, nextLote: next, troca: false };
+  }, [targetLoteId, currentLoteId, vehicleCountByLote, lotesDisponiveis]);
 
   return (
     <Modal title="Mover para Lote" onClose={onClose}>
@@ -1506,7 +1524,9 @@ function MoverLoteModal({
       {willBump ? (
         <div className="mt-3 rounded-md border border-orange-500/40 bg-orange-500/10 p-3 text-xs text-orange-300">
           {willBump.nextLote
-            ? `Este lote está cheio. O último veículo será movido automaticamente para "${willBump.nextLote.nome}".`
+            ? willBump.troca
+              ? `Este lote está cheio. O último veículo dele irá para "${willBump.nextLote.nome}", no lugar deste veículo (troca).`
+              : `Este lote está cheio. O último veículo será movido automaticamente para "${willBump.nextLote.nome}".`
             : "Este lote está cheio e não há outro lote com vagas. Crie um novo lote primeiro."}
         </div>
       ) : null}

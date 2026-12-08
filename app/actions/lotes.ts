@@ -504,12 +504,12 @@ export async function moverParaProximoLoteAction(
 
   const { data: veiculoRaw, error: veicErr } = await supabase
     .from("veiculos")
-    .select("id, lote_id, nome_anuncio")
+    .select("id, lote_id, nome_anuncio, posicao_lote")
     .eq("id", veiculoId)
     .single();
 
   if (veicErr || !veiculoRaw) return { error: veicErr?.message ?? "Veículo não encontrado." };
-  const veiculo = veiculoRaw as { id: string; lote_id: string | null; nome_anuncio: string };
+  const veiculo = veiculoRaw as { id: string; lote_id: string | null; nome_anuncio: string; posicao_lote: number };
 
   const { data: lotesRaw, error: lotesErr } = await supabase
     .from("lotes")
@@ -538,8 +538,52 @@ export async function moverParaProximoLoteAction(
     .eq("lote_id", loteDestino.id)
     .in("status", STATUS_EM_LOTE_DISPARO);
 
+  const agora = new Date().toISOString();
+
   if ((countDestino ?? 0) >= LOTE_CAPACITY) {
-    return { error: `O lote "${loteDestino.nome}" está cheio (${LOTE_CAPACITY} veículos).` };
+    // Destino cheio: troca de lugar com o último veículo do destino, que vai para o
+    // lote de origem na posição que este veículo deixou.
+    // (idxAtual === -1: sem lote ou em lote de guarda — não há origem de disparo para a troca)
+    if (!veiculo.lote_id || idxAtual === -1) {
+      return { error: `O lote "${loteDestino.nome}" está cheio (${LOTE_CAPACITY} veículos).` };
+    }
+
+    const { data: ultimoRaw } = await supabase
+      .from("veiculos")
+      .select("id, posicao_lote")
+      .eq("lote_id", loteDestino.id)
+      .in("status", STATUS_EM_LOTE_DISPARO)
+      .order("posicao_lote", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (!ultimoRaw) {
+      return { error: `O lote "${loteDestino.nome}" está cheio (${LOTE_CAPACITY} veículos).` };
+    }
+    const ultimo = ultimoRaw as { id: string; posicao_lote: number };
+
+    const { error: swapErr1 } = await supabase
+      .from("veiculos")
+      .update({ lote_id: veiculo.lote_id, posicao_lote: veiculo.posicao_lote, updated_at: agora })
+      .eq("id", ultimo.id);
+    if (swapErr1) return { error: swapErr1.message };
+
+    const { error: swapErr2 } = await supabase
+      .from("veiculos")
+      .update({ lote_id: loteDestino.id, posicao_lote: ultimo.posicao_lote, updated_at: agora })
+      .eq("id", veiculoId);
+    if (swapErr2) return { error: swapErr2.message };
+
+    await supabase.from("logs_auditoria").insert({
+      user_email: user.email ?? "",
+      user_id: user.id,
+      acao: `Usuario ${user.email ?? ""} trocou o veículo [${veiculo.nome_anuncio}] de lote: foi para [${loteDestino.nome}] e o último veículo de lá voltou para o lote de origem`,
+      entidade: "veiculo",
+      entidade_id: veiculoId,
+      detalhes: { lote_anterior: veiculo.lote_id, lote_destino: loteDestino.id, veiculo_trocado: ultimo.id }
+    });
+
+    return { loteDestino: { id: loteDestino.id, nome: loteDestino.nome } };
   }
 
   const { error: moveErr } = await supabase
